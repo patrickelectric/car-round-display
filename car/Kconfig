@@ -1,0 +1,33 @@
+config CAR
+	bool "Car round display"
+	default n
+	depends on GRAPHICS_LVGL && NIMBLE
+	---help---
+		Car gauges reading a BLE ELM327 adapter (Vgate iCar Pro)
+
+choice
+	prompt "Main page"
+	default CAR_PAGE_ENGINE
+	depends on CAR
+
+config CAR_PAGE_ENGINE
+	bool "Engine"
+	---help---
+		Ethanol, oil pressure, km/L since the engine started, oil
+		temperature, ignition timing and knock. Oil pressure and knock have
+		no standard OBD-II PID and show "--".
+
+config CAR_PAGE_BOOST
+	bool "Turbo boost"
+	---help---
+		MAP minus barometric pressure in cbar.
+
+endchoice
+
+config CAR_DEMO
+	bool "Sweep the gauges"
+	default n
+	depends on CAR
+	---help---
+		Sweep every gauge from its minimum to its maximum and back, ignoring
+		the OBD values. Useful to check the screen without a car.
