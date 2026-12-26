@@ -1,0 +1,5 @@
+[submodule "nuttx"]
+	path = nuttx
+	url = https://github.com/patrickelectric/nuttx
+	branch = car-round-display
+	shallow = true
