@@ -39,6 +39,9 @@
 #define SCALE_ANGLE         270
 #define SCALE_ROTATION      90  /* Start at the bottom */
 #define RESPONSE_TIMEOUT_MS 3000
+#define TRIP_PERIOD_MS      1000 /* km/L is integrated, needs more samples */
+#define SLOW_PERIOD_MS      5000
+#define ECU_VOLTAGE_MS      2000 /* Without it, the adapter is asked */
 #define GROUP_PIDS          6   /* Most PIDs in a request, SAE J1979 */
 #define ENGINE_ECU          "7E8"
 #define GAUGE_SIZE          64  /* Engine page arc gauges */
@@ -91,6 +94,7 @@ struct poll_s
   int pid;              /* Skipped once the ECU says it is not supported,
                          * -1 for the battery voltage, read by the adapter */
   size_t size;          /* Data bytes in the response */
+  uint32_t period;      /* ms between requests, 0 for as fast as possible */
 };
 
 static const struct poll_s g_boost_poll[] =
@@ -108,19 +112,20 @@ static const struct poll_s g_engine_poll[] =
   { 0x00, 4 },
   { 0x20, 4 },
   { 0x40, 4 },
-  { 0x0d, 1 },          /* Vehicle speed */
-  { 0x5e, 2 },          /* Engine fuel rate */
-  { 0x10, 2 },          /* MAF air flow rate, when there is no fuel rate */
-  { 0x0c, 2 },          /* Engine speed, with the load when there is no MAF */
-  { 0x43, 2 },          /* Absolute load */
   { 0x44, 2 },          /* Commanded equivalence ratio */
   { 0x34, 4 },          /* Bank 1 sensor 1 wideband O2, equivalence ratio */
   { 0x24, 4 },          /* Same, on ECUs with the voltage variant */
   { 0x0e, 1 },          /* Timing advance */
-  { 0x52, 1 },          /* Ethanol fuel % */
-  { 0x5c, 1 },          /* Engine oil temperature */
-  { 0x1f, 2 },          /* Run time since engine start */
-  { -1, 0 },
+  { 0x42, 2 },          /* Control module voltage */
+  { -1, 0 },            /* Battery voltage, when the ECU does not give it */
+  { 0x0d, 1, TRIP_PERIOD_MS }, /* Vehicle speed */
+  { 0x5e, 2, TRIP_PERIOD_MS }, /* Engine fuel rate */
+  { 0x10, 2, TRIP_PERIOD_MS }, /* MAF air flow rate, without fuel rate */
+  { 0x0c, 2, TRIP_PERIOD_MS }, /* Engine speed, with the load without MAF */
+  { 0x43, 2, TRIP_PERIOD_MS }, /* Absolute load */
+  { 0x52, 1, SLOW_PERIOD_MS }, /* Ethanol fuel % */
+  { 0x5c, 1, SLOW_PERIOD_MS }, /* Engine oil temperature */
+  { 0x1f, 2, SLOW_PERIOD_MS }, /* Run time since engine start */
 };
 
 static const struct poll_s *const g_poll =
@@ -264,6 +269,7 @@ static uint8_t g_pids[32];      /* Supported PIDs, bit 0x80 >> (pid % 8) */
 static uint8_t g_pids_known;    /* Bit n: bitmap of PIDs n * 0x20 + 1.. read */
 static float g_fuel_lph = NAN;  /* Fuel rate, L/h */
 static float g_lambda = 1;      /* Commanded equivalence ratio */
+static uint32_t g_ecu_voltage;  /* Tick of the last control module voltage */
 static float g_trip_km;
 static float g_trip_l;
 
@@ -388,6 +394,7 @@ static void trip_reset(void)
 static void trip_add(int speed)
 {
   static uint32_t last;
+  static uint32_t shown;
   uint32_t now = lv_tick_get();
   uint32_t dt = now - last;
 
@@ -399,8 +406,9 @@ static void trip_add(int speed)
 
   last = now;
 
-  if (g_trip_l > TRIP_MIN_L)
+  if (g_trip_l > TRIP_MIN_L && now - shown >= SLOW_PERIOD_MS)
     {
+      shown = now;
       set_metric(M_KML, g_trip_km / g_trip_l);
     }
 }
@@ -469,6 +477,14 @@ static void handle_engine(int pid, const uint8_t *data, size_t n)
 
       case 0x0e:
         set_metric(M_TIMING, data[0] / 2.0f - 64);
+        break;
+
+      case 0x42:
+        if (word >= 0)
+          {
+            g_ecu_voltage = lv_tick_get();
+            set_metric(M_BATTERY, word / 1000.0f);
+          }
         break;
 
       case 0x52:
@@ -679,7 +695,8 @@ static bool poll_skip(int pid)
 {
   if (pid < 0)
     {
-      return false;
+      return g_ecu_voltage != 0 &&
+             lv_tick_elaps(g_ecu_voltage) < ECU_VOLTAGE_MS;
     }
 
   if (pid % 0x20 == 0)
@@ -720,6 +737,7 @@ static bool poll_skip(int pid)
 static void poll_request(char *buf, size_t size)
 {
   static size_t next;
+  static uint32_t last[countof(g_engine_poll)];
   size_t count = 0;
   size_t len = 0;
 
@@ -729,7 +747,8 @@ static void poll_request(char *buf, size_t size)
       int pid = g_poll[next].pid;
       bool alone = pid < 0 || pid % 0x20 == 0;
 
-      if (!poll_skip(pid))
+      if (!poll_skip(pid) &&
+          lv_tick_elaps(last[next]) >= g_poll[next].period)
         {
           if (alone && count > 0)
             {
@@ -746,6 +765,7 @@ static void poll_request(char *buf, size_t size)
                               pid);
             }
 
+          last[next] = lv_tick_get();
           count = alone ? GROUP_PIDS : count + 1;
         }
 
