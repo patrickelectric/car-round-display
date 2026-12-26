@@ -837,6 +837,22 @@ static void obd_poll(void)
 
 /* BLE central */
 
+/* Every request waits for the connection interval, twice. The default is 30 to
+ * 50 ms.
+ */
+
+static const struct ble_gap_conn_params g_conn_params =
+{
+  .scan_itvl = 0x0010,
+  .scan_window = 0x0010,
+  .itvl_min = BLE_GAP_CONN_ITVL_MS(7.5),
+  .itvl_max = BLE_GAP_CONN_ITVL_MS(15),
+  .latency = BLE_GAP_INITIAL_CONN_LATENCY,
+  .supervision_timeout = BLE_GAP_INITIAL_SUPERVISION_TIMEOUT,
+  .min_ce_len = BLE_GAP_INITIAL_CONN_MIN_CE_LEN,
+  .max_ce_len = BLE_GAP_INITIAL_CONN_MAX_CE_LEN,
+};
+
 static int gap_event(struct ble_gap_event *event, void *arg);
 
 static void scan(void)
@@ -991,8 +1007,8 @@ static int gap_event(struct ble_gap_event *event, void *arg)
 
         printf("Found OBD device, connecting...\n");
         ble_gap_disc_cancel();
-        if (ble_gap_connect(g_own_addr_type, &event->disc.addr, 5000, NULL,
-                            gap_event, NULL) != 0)
+        if (ble_gap_connect(g_own_addr_type, &event->disc.addr, 5000,
+                            &g_conn_params, gap_event, NULL) != 0)
           {
             scan();
           }
