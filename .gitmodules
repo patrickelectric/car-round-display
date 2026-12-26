@@ -3,3 +3,8 @@
 	url = https://github.com/patrickelectric/nuttx
 	branch = car-round-display
 	shallow = true
+[submodule "apps"]
+	path = apps
+	url = https://github.com/patrickelectric/nuttx-apps
+	branch = fix-lvgl-fast-mem
+	shallow = true
