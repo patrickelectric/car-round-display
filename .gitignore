@@ -1,2 +1,4 @@
 build/
 .cache/
+logger/logs/
+__pycache__/
