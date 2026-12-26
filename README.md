@@ -26,3 +26,13 @@ ESPTOOL_PORT=/dev/ttyACM0 cmake --build build --target flash
 ```
 
 The log goes to the USB-C port at 115200.
+
+### OBD logger
+Logs every request and raw reply of the adapter from a computer, only read-only requests are allowed.
+The display must be off, the adapter accepts a single connection. Turn the ignition on first:
+```sh
+cd logger
+uv run obd_logger.py
+uv run obd_logger.py listen # Only the frames already on the bus, for 20 s
+uv run decode.py logs/FILE.jsonl > out.csv
+```
