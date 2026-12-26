@@ -39,6 +39,8 @@
 #define SCALE_ANGLE         270
 #define SCALE_ROTATION      90  /* Start at the bottom */
 #define RESPONSE_TIMEOUT_MS 3000
+#define GROUP_PIDS          6   /* Most PIDs in a request, SAE J1979 */
+#define ENGINE_ECU          "7E8"
 #define GAUGE_SIZE          64  /* Engine page arc gauges */
 #define GAUGE_WIDTH         6
 #define GAUGE_STEPS         100
@@ -78,22 +80,22 @@ static const char *g_init[] =
   "ATE0",  /* Echo off */
   "ATL0",  /* Linefeeds off */
   "ATS0",  /* Spaces off */
-  "ATH0",  /* Headers off, responses start with "41" */
+  "ATH1",  /* Headers on, to tell the ECUs apart */
   "ATSP6", /* ISO 15765-4 CAN (11 bit ID, 500 kbaud) */
   "0100",  /* Simple readiness command */
 };
 
 struct poll_s
 {
-  const char *command;
   int pid;              /* Skipped once the ECU says it is not supported,
-                         * -1 for adapter commands */
+                         * -1 for the battery voltage, read by the adapter */
+  size_t size;          /* Data bytes in the response */
 };
 
 static const struct poll_s g_boost_poll[] =
 {
-  { "010B", 0x0b },     /* MAP (Manifold Absolute Pressure) */
-  { "0133", 0x33 },     /* Barometric pressure */
+  { 0x0b, 1 },          /* MAP (Manifold Absolute Pressure) */
+  { 0x33, 1 },          /* Barometric pressure */
 };
 
 /* PIDs 0x00, 0x20 and 0x40 are the supported PID bitmaps, asked until the
@@ -102,22 +104,26 @@ static const struct poll_s g_boost_poll[] =
 
 static const struct poll_s g_engine_poll[] =
 {
-  { "0100", 0x00 },
-  { "0120", 0x20 },
-  { "0140", 0x40 },
-  { "010D", 0x0d },     /* Vehicle speed */
-  { "015E", 0x5e },     /* Engine fuel rate */
-  { "0110", 0x10 },     /* MAF air flow rate, when there is no fuel rate */
-  { "0144", 0x44 },     /* Commanded equivalence ratio */
-  { "0134", 0x34 },     /* Bank 1 sensor 1 wideband O2, equivalence ratio */
-  { "0124", 0x24 },     /* Same, on ECUs with the voltage variant */
-  { "ATRV", -1 },       /* Battery voltage, read by the adapter */
-  { "010E", 0x0e },     /* Timing advance */
-  { "0152", 0x52 },     /* Ethanol fuel % */
-  { "015C", 0x5c },     /* Engine oil temperature */
-  { "011F", 0x1f },     /* Run time since engine start */
+  { 0x00, 4 },
+  { 0x20, 4 },
+  { 0x40, 4 },
+  { 0x0d, 1 },          /* Vehicle speed */
+  { 0x5e, 2 },          /* Engine fuel rate */
+  { 0x10, 2 },          /* MAF air flow rate, when there is no fuel rate */
+  { 0x44, 2 },          /* Commanded equivalence ratio */
+  { 0x34, 4 },          /* Bank 1 sensor 1 wideband O2, equivalence ratio */
+  { 0x24, 4 },          /* Same, on ECUs with the voltage variant */
+  { 0x0e, 1 },          /* Timing advance */
+  { 0x52, 1 },          /* Ethanol fuel % */
+  { 0x5c, 1 },          /* Engine oil temperature */
+  { 0x1f, 2 },          /* Run time since engine start */
+  { -1, 0 },
 };
 
+static const struct poll_s *const g_poll =
+  BOOST_PAGE ? g_boost_poll : g_engine_poll;
+
+#define NPOLL (BOOST_PAGE ? countof(g_boost_poll) : countof(g_engine_poll))
 #define NINIT countof(g_init)
 
 enum
@@ -460,12 +466,116 @@ static void handle_engine(int pid, const uint8_t *data, size_t n)
     }
 }
 
+static size_t pid_size(int pid)
+{
+  if (pid % 0x20 == 0)
+    {
+      return 4;
+    }
+
+  for (size_t i = 0; i < NPOLL; i++)
+    {
+      if (g_poll[i].pid == pid)
+        {
+          return g_poll[i].size;
+        }
+    }
+
+  return 0;
+}
+
+/* 0x41 and then each PID followed by its data */
+
+static void handle_message(const uint8_t *msg, size_t len)
+{
+  size_t size;
+
+  if (len == 0 || msg[0] != 0x41)
+    {
+      return;
+    }
+
+  for (size_t i = 1; i < len; i += 1 + size)
+    {
+      int pid = msg[i];
+      const uint8_t *data = &msg[i + 1];
+
+      size = pid_size(pid);
+      if (size == 0 || i + 1 + size > len)
+        {
+          return;
+        }
+
+      if (pid % 0x20 == 0)
+        {
+          handle_pids(pid, data);
+        }
+      else if (BOOST_PAGE)
+        {
+          handle_boost(pid, data);
+        }
+      else
+        {
+          handle_engine(pid, data, size);
+        }
+    }
+}
+
+/* ISO 15765-2, responses over 7 bytes are split in multiple frames */
+
+static void handle_frame(const uint8_t *frame, size_t n)
+{
+  static uint8_t msg[64];
+  static size_t total;  /* 0 when no message is being received */
+  static size_t len;
+  static int sequence;
+  size_t low = frame[0] & 0x0f;
+
+  switch (frame[0] >> 4)
+    {
+      case 0:
+        handle_message(&frame[1], LV_MIN(low, n - 1));
+        break;
+
+      case 1:
+        total = low << 8 | frame[1];
+        if (n < 8 || total < 8 || total > sizeof(msg))
+          {
+            total = 0;
+            break;
+          }
+
+        len = n - 2;
+        memcpy(msg, &frame[2], len);
+        sequence = 1;
+        break;
+
+      case 2:
+        if (total == 0 || low != sequence)
+          {
+            total = 0;  /* Lost frame */
+            break;
+          }
+
+        sequence = (sequence + 1) % 16;
+        n = LV_MIN(n - 1, total - len);
+        memcpy(&msg[len], &frame[1], n);
+        len += n;
+        if (len == total)
+          {
+            total = 0;
+            handle_message(msg, len);
+          }
+        break;
+    }
+}
+
 static void handle_line(const char *line)
 {
-  uint8_t data[4];
+  uint8_t frame[8] = { 0 };
   size_t len = strlen(line);
+  size_t header = strlen(ENGINE_ECU);
   size_t n;
-  int pid;
 
   printf("< %s\n", line);
 
@@ -481,30 +591,19 @@ static void handle_line(const char *line)
       return;
     }
 
-  if (strncmp(line, "41", 2) != 0 || len < 6 || len % 2 != 0)
+  if (strncmp(line, ENGINE_ECU, header) != 0 || len < header + 4 ||
+      (len - header) % 2 != 0)
     {
       return;
     }
 
-  pid = hex_byte(line + 2);
-  n = LV_MIN((len - 4) / 2, sizeof(data));
+  n = LV_MIN((len - header) / 2, sizeof(frame));
   for (size_t i = 0; i < n; i++)
     {
-      data[i] = hex_byte(line + 4 + 2 * i);
+      frame[i] = hex_byte(line + header + 2 * i);
     }
 
-  if (pid % 0x20 == 0 && n == 4)
-    {
-      handle_pids(pid, data);
-    }
-  else if (BOOST_PAGE)
-    {
-      handle_boost(pid, data);
-    }
-  else
-    {
-      handle_engine(pid, data, n);
-    }
+  handle_frame(frame, n);
 }
 
 /* A response can be split in multiple notifications, accumulate lines until
@@ -515,7 +614,7 @@ static void handle_notify(struct os_mbuf *om)
 {
   static char line[64];
   static size_t len;
-  uint8_t buf[128];
+  static uint8_t buf[256]; /* Grouped responses of all the ECUs */
   int n = OS_MBUF_PKTLEN(om);
 
   n = n < sizeof(buf) ? n : sizeof(buf);
@@ -546,14 +645,8 @@ static void handle_notify(struct os_mbuf *om)
     }
 }
 
-/* Genuine ELM327 aborts the current command if anything is received before
- * the '>' prompt, send one command at a time.
- */
-
-static bool poll_skip(const struct poll_s *poll)
+static bool poll_skip(int pid)
 {
-  int pid = poll->pid;
-
   if (pid < 0)
     {
       return false;
@@ -585,16 +678,56 @@ static bool poll_skip(const struct poll_s *poll)
   return !pid_supported(pid);
 }
 
+/* Next request, with as many PIDs as possible, empty when this car supports
+ * nothing. The bitmaps go alone, they say which PIDs come after them.
+ */
+
+static void poll_request(char *buf, size_t size)
+{
+  static size_t next;
+  size_t count = 0;
+  size_t len = 0;
+
+  buf[0] = '\0';
+  for (size_t i = 0; i < NPOLL && count < GROUP_PIDS; i++)
+    {
+      int pid = g_poll[next].pid;
+      bool alone = pid < 0 || pid % 0x20 == 0;
+
+      if (!poll_skip(pid))
+        {
+          if (alone && count > 0)
+            {
+              return;
+            }
+
+          if (pid < 0)
+            {
+              snprintf(buf, size, "ATRV");
+            }
+          else
+            {
+              len += snprintf(buf + len, size - len, count ? "%02X" : "01%02X",
+                              pid);
+            }
+
+          count = alone ? GROUP_PIDS : count + 1;
+        }
+
+      next = (next + 1) % NPOLL;
+    }
+}
+
+/* Genuine ELM327 aborts the current command if anything is received before
+ * the '>' prompt, send one command at a time.
+ */
+
 static void obd_poll(void)
 {
   static size_t step;
-  static size_t next;
   static uint32_t sent;
-  const struct poll_s *poll = BOOST_PAGE ? g_boost_poll : g_engine_poll;
-  size_t npoll = BOOST_PAGE ? countof(g_boost_poll) : countof(g_engine_poll);
-  const char *command;
-  char buf[16];
-  size_t i;
+  char command[16];
+  char buf[17];
   int n;
 
   if (!g_ready)
@@ -612,22 +745,15 @@ static void obd_poll(void)
 
   if (step < NINIT)
     {
-      command = g_init[step++];
+      snprintf(command, sizeof(command), "%s", g_init[step++]);
     }
   else
     {
-      for (i = 0; i < npoll && poll_skip(&poll[next]); i++)
-        {
-          next = (next + 1) % npoll;
-        }
-
-      if (i == npoll)
+      poll_request(command, sizeof(command));
+      if (command[0] == '\0')
         {
           return;       /* Nothing this car supports */
         }
-
-      command = poll[next].command;
-      next = (next + 1) % npoll;
     }
 
   printf("> %s\n", command);
