@@ -31,3 +31,11 @@ config CAR_DEMO
 	---help---
 		Sweep every gauge from its minimum to its maximum and back, ignoring
 		the OBD values. Useful to check the screen without a car.
+
+config CAR_LOG_OBD
+	bool "Log the OBD traffic"
+	default n
+	depends on CAR
+	---help---
+		Print every request and response in the console. It makes the
+		updates slower.
