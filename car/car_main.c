@@ -51,6 +51,7 @@
 #define LAMBDA_END_X        85  /* AIR and FUEL, toward the lambda arc ends */
 #define LAMBDA_END_Y        53
 #define TRIP_GAP_MS         5000 /* Longer gaps between speed samples skipped */
+#define ENGINE_L            0.999f /* Displacement, for the air flow estimate */
 #define TRIP_MIN_L          0.01f /* Fuel used before showing km/L */
 
 #ifdef CONFIG_CAR_PAGE_BOOST
@@ -110,6 +111,8 @@ static const struct poll_s g_engine_poll[] =
   { 0x0d, 1 },          /* Vehicle speed */
   { 0x5e, 2 },          /* Engine fuel rate */
   { 0x10, 2 },          /* MAF air flow rate, when there is no fuel rate */
+  { 0x0c, 2 },          /* Engine speed, with the load when there is no MAF */
+  { 0x43, 2 },          /* Absolute load */
   { 0x44, 2 },          /* Commanded equivalence ratio */
   { 0x34, 4 },          /* Bank 1 sensor 1 wideband O2, equivalence ratio */
   { 0x24, 4 },          /* Same, on ECUs with the voltage variant */
@@ -361,6 +364,18 @@ static float maf_to_lph(float maf)
   return maf / (stoich_afr() * lambda) * 3600 / (745 + 44 * ethanol());
 }
 
+/* The absolute load is the air per intake stroke, relative to a cylinder full
+ * of air at 1.184 g/L. All the cylinders fill once every two turns.
+ *
+ * shortcut: counts fuel while it is cut on deceleration, use the fuel system
+ * status (PID 0x03) once a driving log shows how this ECU reports it.
+ */
+
+static float load_to_maf(float load, float rpm)
+{
+  return load * 1.184f * ENGINE_L * rpm / 120;
+}
+
 static void trip_reset(void)
 {
   g_trip_km = 0;
@@ -393,6 +408,7 @@ static void trip_add(int speed)
 static void handle_engine(int pid, const uint8_t *data, size_t n)
 {
   static int runtime;
+  static float rpm;
   int word = n > 1 ? (data[0] << 8) | data[1] : -1;
 
   switch (pid)
@@ -412,6 +428,20 @@ static void handle_engine(int pid, const uint8_t *data, size_t n)
         if (word >= 0 && !pid_has(0x5e))
           {
             g_fuel_lph = maf_to_lph(word / 100.0f);
+          }
+        break;
+
+      case 0x0c:
+        if (word >= 0)
+          {
+            rpm = word / 4.0f;
+          }
+        break;
+
+      case 0x43:
+        if (word >= 0 && !pid_has(0x5e) && !pid_has(0x10))
+          {
+            g_fuel_lph = maf_to_lph(load_to_maf(word / 255.0f, rpm));
           }
         break;
 
@@ -663,6 +693,11 @@ static bool poll_skip(int pid)
   if (pid == 0x10 && pid_has(0x5e))
     {
       return true;      /* The fuel rate is read directly */
+    }
+
+  if ((pid == 0x0c || pid == 0x43) && (pid_has(0x5e) || pid_has(0x10)))
+    {
+      return true;
     }
 
   if (pid == 0x24 && pid_has(0x34))
