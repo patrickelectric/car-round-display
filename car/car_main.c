@@ -63,6 +63,14 @@
 #  define BOOST_PAGE        0
 #endif
 
+/* The USB console is slow enough to delay the requests */
+
+#ifdef CONFIG_CAR_LOG_OBD
+#  define obd_log(...)      printf(__VA_ARGS__)
+#else
+#  define obd_log(...)      ((void)0)
+#endif
+
 #define countof(a)          (sizeof(a) / sizeof((a)[0]))
 
 void ble_hci_sock_ack_handler(void *param);
@@ -623,7 +631,7 @@ static void handle_line(const char *line)
   size_t header = strlen(ENGINE_ECU);
   size_t n;
 
-  printf("< %s\n", line);
+  obd_log("< %s\n", line);
 
   /* ATRV answers like "12.6V" */
 
@@ -820,7 +828,7 @@ static void obd_poll(void)
         }
     }
 
-  printf("> %s\n", command);
+  obd_log("> %s\n", command);
   n = snprintf(buf, sizeof(buf), "%s\r", command);
   g_waiting = true;
   sent = lv_tick_get();
