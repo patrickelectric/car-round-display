@@ -1171,7 +1171,11 @@ static void gauge_update(struct gauge_s *gauge, float value)
 {
   char text[12];
   lv_palette_t color;
+  float scale = gauge->decimals == 2 ? 100 : gauge->decimals == 1 ? 10 : 1;
 
+  /* Redraw only when the digits change, it delays the requests */
+
+  value = roundf(value * scale) / scale;
   if (value == gauge->shown || (isnan(value) && isnan(gauge->shown)))
     {
       return;
