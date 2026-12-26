@@ -738,9 +738,18 @@ static void obd_poll(void)
       return;
     }
 
-  if (g_waiting && lv_tick_elaps(sent) < RESPONSE_TIMEOUT_MS)
+  if (g_waiting)
     {
-      return;
+      if (lv_tick_elaps(sent) < RESPONSE_TIMEOUT_MS)
+        {
+          return;
+        }
+
+      /* A busy adapter drops the first characters, what is left of a request
+       * could be another service, ATZ is safe.
+       */
+
+      step = 0;
     }
 
   if (step < NINIT)
