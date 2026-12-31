@@ -11,6 +11,10 @@
 #define DISPLAY_DC    CONFIG_ESPRESSIF_SPI2_MISOPIN
 #define DISPLAY_BCKL  3
 
+/* BOOT button, pulled up, low when pressed */
+
+#define BUTTON_BOOT   9
+
 #ifndef __ASSEMBLY__
 
 int esp_bringup(void);
