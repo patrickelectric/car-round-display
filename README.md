@@ -1,9 +1,9 @@
 # Car Round Display (NuttX)
 
 Car gauges for a round display, built on NuttX master with CMake, reading a Vgate iCar Pro BLE 4.0.
-The main page is chosen in `CONFIG_CAR_PAGE_*`:
-- Engine (default): ethanol %, oil pressure, km/L since the engine started, oil temperature, ignition timing and knock
-- Turbo boost: MAP minus barometric pressure in cbar
+The BOOT button switches between the two pages:
+- Turbo boost (at startup): MAP minus barometric pressure in cbar
+- Engine: ethanol %, oil pressure, km/L since the engine started, oil temperature, ignition timing and knock
 
 - `boards/carround`: ESP32-2424S012 board, GC9A01 display on SPI2 and BLE
 - `car`: the application, LVGL gauge and NimBLE central talking to the ELM327
