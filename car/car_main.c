@@ -18,6 +18,8 @@
 #include <string.h>
 #include <unistd.h>
 
+#include <nuttx/input/buttons.h>
+
 #include <lvgl/lvgl.h>
 
 #include "netutils/netlib.h"
@@ -57,11 +59,7 @@
 #define ENGINE_L            0.999f /* Displacement, for the air flow estimate */
 #define TRIP_MIN_L          0.01f /* Fuel used before showing km/L */
 
-#ifdef CONFIG_CAR_PAGE_BOOST
-#  define BOOST_PAGE        1
-#else
-#  define BOOST_PAGE        0
-#endif
+#define BUTTON_DEBOUNCE_MS  30  /* Button state held this long to count */
 
 /* The USB console is slow enough to delay the requests */
 
@@ -136,10 +134,6 @@ static const struct poll_s g_engine_poll[] =
   { 0x1f, 2, SLOW_PERIOD_MS }, /* Run time since engine start */
 };
 
-static const struct poll_s *const g_poll =
-  BOOST_PAGE ? g_boost_poll : g_engine_poll;
-
-#define NPOLL (BOOST_PAGE ? countof(g_boost_poll) : countof(g_engine_poll))
 #define NINIT countof(g_init)
 
 enum
@@ -285,6 +279,10 @@ static lv_obj_t *g_scale;
 static lv_obj_t *g_needle;
 static lv_obj_t *g_value;
 static lv_obj_t *g_bluetooth;
+static lv_obj_t *g_boost_screen;
+static lv_obj_t *g_engine_screen;
+static bool g_boost_page;
+static int g_button = -1;
 
 /* ELM327 */
 
@@ -520,22 +518,32 @@ static void handle_engine(int pid, const uint8_t *data, size_t n)
     }
 }
 
+static size_t poll_size(const struct poll_s *poll, size_t npoll, int pid)
+{
+  for (size_t i = 0; i < npoll; i++)
+    {
+      if (poll[i].pid == pid)
+        {
+          return poll[i].size;
+        }
+    }
+
+  return 0;
+}
+
+/* Both pages, a response can arrive just after the page changed */
+
 static size_t pid_size(int pid)
 {
+  size_t size;
+
   if (pid % 0x20 == 0)
     {
       return 4;
     }
 
-  for (size_t i = 0; i < NPOLL; i++)
-    {
-      if (g_poll[i].pid == pid)
-        {
-          return g_poll[i].size;
-        }
-    }
-
-  return 0;
+  size = poll_size(g_boost_poll, countof(g_boost_poll), pid);
+  return size ? size : poll_size(g_engine_poll, countof(g_engine_poll), pid);
 }
 
 /* 0x41 and then each PID followed by its data */
@@ -564,12 +572,9 @@ static void handle_message(const uint8_t *msg, size_t len)
         {
           handle_pids(pid, data);
         }
-      else if (BOOST_PAGE)
-        {
-          handle_boost(pid, data);
-        }
       else
         {
+          handle_boost(pid, data);
           handle_engine(pid, data, size);
         }
     }
@@ -738,25 +743,30 @@ static bool poll_skip(int pid)
   return !pid_supported(pid);
 }
 
-/* Next request, with as many PIDs as possible, empty when this car supports
- * nothing. The bitmaps go alone, they say which PIDs come after them.
+/* Next request of the page shown, with as many PIDs as possible, empty when
+ * this car supports nothing. The bitmaps go alone, they say which PIDs come
+ * after them.
  */
 
 static void poll_request(char *buf, size_t size)
 {
   static size_t next;
-  static uint32_t last[countof(g_engine_poll)];
+  static uint32_t last[2][countof(g_engine_poll)]; /* Engine, boost */
+  const struct poll_s *poll = g_boost_page ? g_boost_poll : g_engine_poll;
+  size_t npoll = g_boost_page ? countof(g_boost_poll) :
+                                countof(g_engine_poll);
+  uint32_t *sent = last[g_boost_page];
   size_t count = 0;
   size_t len = 0;
 
   buf[0] = '\0';
-  for (size_t i = 0; i < NPOLL && count < GROUP_PIDS; i++)
+  next %= npoll;        /* The page may have changed */
+  for (size_t i = 0; i < npoll && count < GROUP_PIDS; i++)
     {
-      int pid = g_poll[next].pid;
+      int pid = poll[next].pid;
       bool alone = pid < 0 || pid % 0x20 == 0;
 
-      if (!poll_skip(pid) &&
-          lv_tick_elaps(last[next]) >= g_poll[next].period)
+      if (!poll_skip(pid) && lv_tick_elaps(sent[next]) >= poll[next].period)
         {
           if (alone && count > 0)
             {
@@ -773,11 +783,11 @@ static void poll_request(char *buf, size_t size)
                               pid);
             }
 
-          last[next] = lv_tick_get();
+          sent[next] = lv_tick_get();
           count = alone ? GROUP_PIDS : count + 1;
         }
 
-      next = (next + 1) % NPOLL;
+      next = (next + 1) % npoll;
     }
 }
 
@@ -1206,7 +1216,7 @@ static void update_timer(lv_timer_t *timer)
 {
   static int ready = -1;
 
-  if (BOOST_PAGE)
+  if (g_boost_page)
     {
       boost_update();
     }
@@ -1250,15 +1260,11 @@ static void demo_start(void)
   lv_anim_init(&a);
   lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
 
-  if (BOOST_PAGE)
-    {
-      lv_anim_set_exec_cb(&a, demo_boost_cb);
-      lv_anim_set_values(&a, SCALE_MIN, SCALE_MAX);
-      lv_anim_set_duration(&a, 2000);
-      lv_anim_set_playback_duration(&a, 2000);
-      lv_anim_start(&a);
-      return;
-    }
+  lv_anim_set_exec_cb(&a, demo_boost_cb);
+  lv_anim_set_values(&a, SCALE_MIN, SCALE_MAX);
+  lv_anim_set_duration(&a, 2000);
+  lv_anim_set_playback_duration(&a, 2000);
+  lv_anim_start(&a);
 
   lv_anim_set_exec_cb(&a, demo_metric_cb);
   for (int i = 0; i < NMETRICS; i++)
@@ -1516,39 +1522,86 @@ static void engine_create(void)
     }
 }
 
-static void ui_create(void)
+static lv_obj_t *screen_create(void (*create)(void))
 {
-  lv_obj_t *scr = lv_screen_active();
+  lv_obj_t *scr = lv_obj_create(NULL);
 
   lv_obj_set_style_bg_color(scr, lv_color_black(), 0);
   lv_obj_set_scrollbar_mode(scr, LV_SCROLLBAR_MODE_OFF);
 
-  if (BOOST_PAGE)
-    {
-      boost_create();
-    }
-  else
-    {
-      engine_create();
-    }
+  /* The pages are drawn on the active screen */
 
-  /* Boost: at 45 degrees, a third of the gauge size from the center.
-   * Engine: bottom center, between the open ends of the last row.
-   */
+  lv_screen_load(scr);
+  create();
+  return scr;
+}
 
-  g_bluetooth = lv_label_create(scr);
+/* Boost: at 45 degrees, a third of the gauge size from the center.
+ * Engine: bottom center, between the open ends of the last row.
+ */
+
+static void page_show(bool boost)
+{
+  g_boost_page = boost;
+  lv_screen_load(boost ? g_boost_screen : g_engine_screen);
+  lv_obj_align(g_bluetooth, LV_ALIGN_CENTER, boost ? 64 : 0,
+               boost ? 64 : 106);
+}
+
+/* Both pages are kept, a press only loads the other screen */
+
+static void ui_create(void)
+{
+  lv_obj_t *initial = lv_screen_active();
+
+  g_engine_screen = screen_create(engine_create);
+  g_boost_screen = screen_create(boost_create);
+  lv_obj_delete(initial);
+
+  /* Over both pages */
+
+  g_bluetooth = lv_label_create(lv_layer_top());
   lv_label_set_text(g_bluetooth, LV_SYMBOL_BLUETOOTH);
   lv_obj_set_style_text_color(g_bluetooth,
                               lv_palette_main(LV_PALETTE_GREY), 0);
   lv_obj_set_style_text_font(g_bluetooth, &lv_font_montserrat_16, 0);
-  lv_obj_align(g_bluetooth, LV_ALIGN_CENTER, BOOST_PAGE ? 64 : 0,
-               BOOST_PAGE ? 64 : 106);
 
+  page_show(true);
   lv_timer_create(update_timer, FRAME_PERIOD_MS, NULL);
 
 #ifdef CONFIG_CAR_DEMO
   demo_start();
 #endif
+}
+
+/* The BOOT button toggles the page, once its state is stable */
+
+static void button_poll(void)
+{
+  static btn_buttonset_t raw;
+  static btn_buttonset_t stable;
+  static uint32_t changed;
+  btn_buttonset_t buttons;
+
+  if (g_button < 0 ||
+      read(g_button, &buttons, sizeof(buttons)) != sizeof(buttons))
+    {
+      return;
+    }
+
+  if (buttons != raw)
+    {
+      raw = buttons;
+      changed = lv_tick_get();
+    }
+  else if (raw != stable && lv_tick_elaps(changed) >= BUTTON_DEBOUNCE_MS)
+    {
+      stable = raw;
+      if (stable & 1)
+        {
+          page_show(!g_boost_page);
+        }
+    }
 }
 
 int main(int argc, char *argv[])
@@ -1587,11 +1640,13 @@ int main(int argc, char *argv[])
     }
 
   ui_create();
+  g_button = open("/dev/buttons", O_RDONLY | O_NONBLOCK);
 
   while (true)
     {
       uint32_t idle;
 
+      button_poll();
       obd_poll();
       idle = lv_timer_handler();
       /* Sleep until the next LVGL timer, at least 1 ms to let BLE run */

@@ -5,25 +5,6 @@ config CAR
 	---help---
 		Car gauges reading a BLE ELM327 adapter (Vgate iCar Pro)
 
-choice
-	prompt "Main page"
-	default CAR_PAGE_ENGINE
-	depends on CAR
-
-config CAR_PAGE_ENGINE
-	bool "Engine"
-	---help---
-		Ethanol, oil pressure, km/L since the engine started, oil
-		temperature, ignition timing and knock. Oil pressure and knock have
-		no standard OBD-II PID and show "--".
-
-config CAR_PAGE_BOOST
-	bool "Turbo boost"
-	---help---
-		MAP minus barometric pressure in cbar.
-
-endchoice
-
 config CAR_DEMO
 	bool "Sweep the gauges"
 	default n
