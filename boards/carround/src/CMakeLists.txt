@@ -1,5 +1,9 @@
 target_sources(board PRIVATE carround_boot.c carround_bringup.c carround_lcd.c)
 
+if(CONFIG_ARCH_BUTTONS)
+  target_sources(board PRIVATE carround_buttons.c)
+endif()
+
 # Linker scripts from the ESP32-C3 common board directory (../../common)
 
 string(REPLACE "\"" "" CHIP_SERIES "${CONFIG_ESPRESSIF_CHIP_SERIES}")
